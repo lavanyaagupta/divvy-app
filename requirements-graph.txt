@@ -1,0 +1,2 @@
+# Only needed once the graph database teammate confirms Neo4j. Pin the version you test.
+neo4j

@@ -1,0 +1,11 @@
+.venv
+.git
+.github
+tests
+sql
+__pycache__
+*.pyc
+.pytest_cache
+*.md
+requirements-dev.txt
+requirements-graph.txt

@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Divvy rebalancing desk</title>
+<style>
+:root{
+  --ink:#17262e; --muted:#52636b; --paper:#edf1ef; --panel:#fbfcfb; --rule:#c5d0cb;
+  --lake:#1d5c73; --empty:#c8453b; --low:#c98a14; --ok:#3a8660; --off:#8a9a93;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 var(--sans)}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between;
+  padding:20px 28px 14px;border-bottom:1px solid var(--rule)}
+h1{font:600 30px/1.1 var(--serif);margin:0}
+h2{font:600 21px/1.2 var(--serif);margin:0 0 4px}
+#meta{margin:6px 0 0;color:var(--muted);max-width:70ch}
+#meta.warn{color:#8a2c24}
+button{font:inherit;padding:8px 14px;border:1px solid var(--lake);background:var(--lake);color:#fff;
+  border-radius:4px;cursor:pointer}
+button:hover{background:#174b5e}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #f0b429;outline-offset:2px}
+main{padding:22px 28px 48px;display:grid;gap:30px}
+.hero{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr);gap:24px;align-items:start}
+.mapwrap{position:relative;background:var(--panel);border:1px solid var(--rule)}
+canvas{display:block;width:100%;height:580px}
+#tip{position:absolute;pointer-events:none;background:var(--ink);color:#fff;padding:6px 9px;border-radius:3px;
+  font-size:13px;line-height:1.35;display:none;max-width:260px}
+.legend{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px 18px}
+.legend li{display:flex;align-items:center;gap:7px}
+.sw{width:12px;height:12px;border-radius:50%;display:inline-block}
+.sw.empty{background:var(--empty)} .sw.low{background:var(--low)} .sw.ok{background:var(--ok)} .sw.offline{background:var(--off)}
+.panel{background:var(--panel);border:1px solid var(--rule);padding:18px 20px}
+.sub{margin:0 0 12px;color:var(--muted);max-width:68ch}
+.controls{display:flex;flex-wrap:wrap;gap:8px 18px;margin:0 0 12px;align-items:center}
+label{display:flex;gap:6px;align-items:center}
+select{font:inherit;padding:5px 8px;border:1px solid var(--rule);background:#fff;border-radius:3px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);vertical-align:middle}
+th{font-weight:600;color:var(--muted);font-size:13px}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.bar{display:inline-block;height:8px;background:var(--lake);border-radius:2px;vertical-align:middle;margin-left:8px}
+.bar.red{background:var(--empty)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.empty-msg{color:var(--muted);margin:6px 0}
+.notice{background:#fff4d6;border:1px solid #e3c36a;padding:8px 12px;margin:0 0 12px;border-radius:3px}
+.err{color:#8a2c24}
+footer{padding:0 28px 28px;color:var(--muted)}
+@media (max-width:900px){.hero,.pair{grid-template-columns:1fr}canvas{height:420px}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Divvy rebalancing desk</h1>
+    <p id="meta" role="status">Loading live station data…</p>
+  </div>
+  <button id="refresh" type="button">Refresh now</button>
+</header>
+
+<main>
+  <section class="hero" aria-labelledby="map-title">
+    <div>
+      <h2 id="map-title">Where bikes are right now</h2>
+      <p class="sub">Each dot is a docking station placed by latitude and longitude. Red stations have no bikes.
+        Public racks, corrals and overflow areas are left out.</p>
+      <div class="mapwrap">
+        <canvas id="map" role="img" aria-label="Map of Chicago Divvy stations coloured by bike availability"></canvas>
+        <div id="tip" role="tooltip"></div>
+      </div>
+      <ul class="legend" id="legend"></ul>
+    </div>
+    <div class="panel">
+      <h2>Empty right now</h2>
+      <p class="sub">Largest stations first, because they leave the most riders stranded.</p>
+      <div id="empty-now"></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="empty-title">
+    <h2 id="empty-title">Stations that run empty most often</h2>
+    <p class="sub">Share of 5-minute snapshots with zero bikes. Stations that are empty most of the time are the first to restock.</p>
+    <div class="controls">
+      <label>Window
+        <select id="window">
+          <option value="24">Last 24 hours</option>
+          <option value="72" selected>Last 3 days</option>
+          <option value="168">Last 7 days</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="real" checked> Docking stations only</label>
+    </div>
+    <div id="empty-rate" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="flow-title">
+    <h2 id="flow-title">Which stations lose bikes and which collect them</h2>
+    <p class="sub">Trip arrivals minus departures. Stations on the left need bikes brought in; stations on the right need bikes taken out.</p>
+    <div class="pair">
+      <div><h3 style="margin:0 0 6px;font-size:16px">Losing bikes</h3><div id="net-losing"></div></div>
+      <div><h3 style="margin:0 0 6px;font-size:16px">Piling up</h3><div id="net-gaining"></div></div>
+    </div>
+  </section>
+
+  <section class="pair">
+    <div class="panel" aria-labelledby="wx-title">
+      <h2 id="wx-title">Weather and ridership</h2>
+      <p class="sub">Average trips per hour in each weather bucket.</p>
+      <div class="controls">
+        <label>Group by
+          <select id="wx-group"><option value="temperature">Temperature</option><option value="precipitation">Rain</option></select>
+        </label>
+      </div>
+      <div id="weather" aria-live="polite"></div>
+    </div>
+    <div class="panel" aria-labelledby="route-title">
+      <h2 id="route-title">Busiest station-to-station routes</h2>
+      <p class="sub">Where riders actually go once they leave a station.</p>
+      <div id="flows-note"></div>
+      <div id="flows" aria-live="polite"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <a href="/docs">API documentation</a> · <a href="/health">Health</a> · <a href="/api/quality">Data quality</a>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const STATE_LABEL = {empty:"Empty", low:"Low", ok:"Stocked", offline:"Offline"};
+let stations = [], projected = [];
+
+function el(tag, attrs, ...kids){
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) k === "class" ? e.className = v : e.setAttribute(k, v);
+  for (const kid of kids) e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return e;
+}
+async function api(path){
+  const r = await fetch(path, {headers:{accept:"application/json"}});
+  if (!r.ok){ let d = ""; try { d = (await r.json()).detail; } catch {} throw new Error(d || ("Request failed (" + r.status + ")")); }
+  return r.json();
+}
+function table(host, cols, rows, emptyText){
+  host.replaceChildren();
+  if (!rows.length){ host.append(el("p", {class:"empty-msg"}, emptyText)); return; }
+  const head = el("tr", {}, ...cols.map(c => el("th", {scope:"col", class:c.num ? "num" : ""}, c.label)));
+  const body = el("tbody");
+  for (const r of rows){
+    body.append(el("tr", {}, ...cols.map(c => {
+      const v = c.cell ? c.cell(r) : (c.fmt ? c.fmt(r[c.key]) : r[c.key]);
+      const td = el("td", {class:c.num ? "num" : ""});
+      td.append(v instanceof Node ? v : document.createTextNode(v == null ? "–" : String(v)));
+      return td;
+    })));
+  }
+  host.append(el("table", {}, el("thead", {}, head), body));
+}
+function showError(sel, err){ const h = $(sel); h.replaceChildren(el("p", {class:"err"}, "Could not load this section: " + err.message)); }
+const pct = n => (Number(n) * 100).toFixed(0) + "%";
+const bar = (value, max, red) => el("span", {class:"bar" + (red ? " red" : ""), style:"width:" + Math.max(2, Math.round(110 * value / (max || 1))) + "px"});
+
+/* ---------- map ---------- */
+function drawMap(){
+  const c = $("#map"), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const pts = stations.filter(s => s.lat > 41.6 && s.lat < 42.2 && s.lon > -88.1 && s.lon < -87.4);
+  projected = [];
+  if (!pts.length){ g.fillStyle = css("--muted"); g.font = "15px system-ui"; g.fillText("No station coordinates to draw yet.", 20, 36); return; }
+  const lats = pts.map(p => p.lat), lons = pts.map(p => p.lon);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  const k = Math.cos(((minLat + maxLat) / 2) * Math.PI / 180), pad = 26;
+  const spanX = Math.max((maxLon - minLon) * k, 1e-6), spanY = Math.max(maxLat - minLat, 1e-6);
+  const scale = Math.min((w - 2 * pad) / spanX, (h - 2 * pad) / spanY);
+  const ox = (w - spanX * scale) / 2, oy = (h - spanY * scale) / 2;
+  const order = {ok:0, offline:1, low:2, empty:3}, radius = {ok:2.6, offline:2.6, low:3.6, empty:4.8};
+  const colour = {ok:css("--ok"), offline:css("--off"), low:css("--low"), empty:css("--empty")};
+  for (const s of [...pts].sort((a, b) => order[a.state] - order[b.state])){
+    const x = ox + (s.lon - minLon) * k * scale, y = oy + (maxLat - s.lat) * scale;
+    g.beginPath(); g.arc(x, y, radius[s.state], 0, 6.2832); g.fillStyle = colour[s.state]; g.globalAlpha = s.state === "ok" ? 0.75 : 1; g.fill();
+    projected.push({x, y, s});
+  }
+  g.globalAlpha = 1;
+}
+function wireTooltip(){
+  const c = $("#map"), tip = $("#tip");
+  c.addEventListener("mousemove", e => {
+    const r = c.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 100;
+    for (const p of projected){ const d = (p.x - mx) ** 2 + (p.y - my) ** 2; if (d < bd){ bd = d; best = p; } }
+    if (!best){ tip.style.display = "none"; return; }
+    const s = best.s;
+    tip.replaceChildren(el("strong", {}, s.name || s.station_id), el("br"),
+      STATE_LABEL[s.state] + ": " + (s.bikes_available ?? "?") + " bikes of " + (s.capacity ?? "?") + " docks");
+    tip.style.display = "block"; tip.style.left = Math.min(best.x + 12, r.width - 270) + "px"; tip.style.top = Math.max(best.y - 10, 4) + "px";
+  });
+  c.addEventListener("mouseleave", () => tip.style.display = "none");
+}
+
+/* ---------- sections ---------- */
+async function loadStations(){
+  try {
+    const d = await api("/api/stations/current");
+    stations = d.stations;
+    const when = d.as_of ? new Date(d.as_of).toLocaleString([], {timeZone:"America/Chicago", dateStyle:"medium", timeStyle:"short"}) + " Chicago time" : "unknown time";
+    const meta = $("#meta");
+    meta.className = d.fallback ? "warn" : "";
+    meta.textContent = d.fallback
+      ? "Divvy's live feed could not be reached, so this shows the latest snapshot stored in the database (" + when + ")."
+      : (d.source === "gbfs" ? "Live from Divvy's feed" : "From the latest stored snapshot") + ", as of " + when + ". Updates every minute.";
+    const legend = $("#legend"); legend.replaceChildren();
+    for (const st of ["empty", "low", "ok", "offline"])
+      legend.append(el("li", {}, el("span", {class:"sw " + st}), STATE_LABEL[st] + " " + d.summary[st].toLocaleString()));
+    drawMap();
+    const empties = stations.filter(s => s.state === "empty").sort((a, b) => (b.capacity || 0) - (a.capacity || 0)).slice(0, 12);
+    table($("#empty-now"), [
+      {label:"Station", cell:r => r.name || r.station_id},
+      {label:"Docks", key:"capacity", num:true}], empties, "No station is empty right now.");
+  } catch (err){ $("#meta").className = "warn"; $("#meta").textContent = "Station data is unavailable: " + err.message; showError("#empty-now", err); }
+}
+async function loadEmptyRate(){
+  try {
+    const d = await api("/api/metrics/empty-rate?limit=12&min_snapshots=20&hours=" + $("#window").value + "&real_only=" + $("#real").checked);
+    table($("#empty-rate"), [
+      {label:"Station", key:"station_name"},
+      {label:"Snapshots", key:"snapshots", num:true},
+      {label:"Empty", num:true, cell:r => el("span", {}, pct(r.empty_rate), bar(Number(r.empty_rate), 1, true))}],
+      d.rows, "No snapshots in this window yet. The collector fills this in every five minutes.");
+  } catch (err){ showError("#empty-rate", err); }
+}
+async function loadNetFlow(){
+  for (const dir of ["losing", "gaining"]){
+    try {
+      const d = await api("/api/metrics/net-flow?limit=8&direction=" + dir);
+      const max = Math.max(1, ...d.rows.map(r => Math.abs(r.net_flow)));
+      table($("#net-" + dir), [
+        {label:"Station", key:"station_name"},
+        {label:"Net", num:true, cell:r => el("span", {}, (r.net_flow > 0 ? "+" : "") + r.net_flow, bar(Math.abs(r.net_flow), max, dir === "losing"))}],
+        d.rows, "No trips with matched stations yet.");
+    } catch (err){ showError("#net-" + dir, err); }
+  }
+}
+async function loadWeather(){
+  try {
+    const g = $("#wx-group").value, d = await api("/api/metrics/weather-impact?group_by=" + g);
+    const max = Math.max(1, ...d.rows.map(r => Number(r.avg_trips_per_hour)));
+    table($("#weather"), [
+      {label:g === "temperature" ? "Temperature" : "Rain", cell:r => g === "temperature" ? r.bucket + " °C" : r.bucket},
+      {label:"Hours", key:"hours_observed", num:true},
+      {label:"Trips per hour", num:true, cell:r => el("span", {}, Number(r.avg_trips_per_hour).toFixed(1), bar(Number(r.avg_trips_per_hour), max))}],
+      d.rows, "No weather hours overlap the trip data yet.");
+  } catch (err){ showError("#weather", err); }
+}
+async function loadFlows(){
+  try {
+    const d = await api("/api/flows?limit=10");
+    const note = $("#flows-note"); note.replaceChildren();
+    if (d.backend !== "neo4j") note.append(el("p", {class:"notice"}, d.note || "Graph database not connected."));
+    table($("#flows"), [
+      {label:"From", key:"from_station"}, {label:"To", key:"to_station"}, {label:"Trips", key:"trips", num:true}],
+      d.flows, "No routes between matched stations yet.");
+  } catch (err){ showError("#flows", err); }
+}
+
+function loadAll(){ loadStations(); loadEmptyRate(); loadNetFlow(); loadWeather(); loadFlows(); }
+$("#refresh").addEventListener("click", loadAll);
+$("#window").addEventListener("change", loadEmptyRate);
+$("#real").addEventListener("change", loadEmptyRate);
+$("#wx-group").addEventListener("change", loadWeather);
+window.addEventListener("resize", drawMap);
+wireTooltip(); loadAll(); setInterval(loadStations, 60000);
+</script>
+</body>
+</html>
